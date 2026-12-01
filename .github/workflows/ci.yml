@@ -1,0 +1,65 @@
+name: ShopList CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v6
+
+      - name: Backend syntax check
+        run: |
+          for f in $(find app/backend -name '*.py'); do
+            python3 -m py_compile "$f"
+          done
+
+      - name: Stats syntax check
+        run: |
+          for f in $(find app/stats -name '*.js' -not -path '*/node_modules/*'); do
+            node --check "$f"
+          done
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Chart lint
+        run: helm lint helm/shoplist
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [backend, stats, frontend]
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v6
+
+      - name: Set image name and tag
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "IMAGE=ghcr.io/${OWNER}/shoplist-${{ matrix.service }}" >> "$GITHUB_ENV"
+          echo "TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Login to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build image
+        run: docker build -t "$IMAGE:$TAG" -t "$IMAGE:latest" app/${{ matrix.service }}
+
+      - name: Push image
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+
+      - name: Summary
+        run: echo "Pushed $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
